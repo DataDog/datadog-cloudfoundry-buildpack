@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.49.0 / 2026-12-21
+
+* [Added] Bump embedded Datadog Agent version to 7.86.2. Read more about it [here](https://github.com/DataDog/datadog-agent/blob/main/CHANGELOG.rst#7862).
+* [Changed] chore(deps): golang.org/x/net (minor → v0.62.0) [examples/cf-go-sample-app/go.mod]. See [#297](https://github.com/DataDog/datadog-cloudfoundry-buildpack/pull/297).
+* [Changed] fix(deps): vuln dd-trace (minor → 5.134.0) [examples/cf-nodejs-sample-app/package.json]. See [#296](https://github.com/DataDog/datadog-cloudfoundry-buildpack/pull/296).
+* [Changed] fix(deps): vuln ddtrace (minor → 4.16.1) [examples/cf-python-sample-app/requirements.txt]. See [#295](https://github.com/DataDog/datadog-cloudfoundry-buildpack/pull/295).
+* [Changed] chore(deps): minor: golang.org/x/crypto, golang.org/x/net [examples/cf-go-sample-app/go.mod]. See [#294](https://github.com/DataDog/datadog-cloudfoundry-buildpack/pull/294).
+* [Changed] fix(deps): vuln Werkzeug (patch → 3.1.9) [examples/cf-python-sample-app/requirements.txt]. See [#293](https://github.com/DataDog/datadog-cloudfoundry-buildpack/pull/293).
+
 ## 4.48.1 / 2026-09-24
 
 * [Fixed] Fix Ruby 3.4 compatibility in agent config scripts. See [#289](https://github.com/DataDog/datadog-cloudfoundry-buildpack/pull/289).
