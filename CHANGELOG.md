@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.49.0 / 2026-12-21
+
+* [Added] Bump embedded Datadog Agent version to 7.86.2. Read more about it [here](https://github.com/DataDog/datadog-agent/blob/main/CHANGELOG.rst#7862).
+
 ## 4.48.1 / 2026-09-24
 
 * [Fixed] Fix Ruby 3.4 compatibility in agent config scripts. See [#289](https://github.com/DataDog/datadog-cloudfoundry-buildpack/pull/289).
