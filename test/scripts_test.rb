@@ -268,3 +268,42 @@ class CreateLogsConfigTest < Minitest::Test
     end
   end
 end
+
+class TagRefreshFlowTest < Minitest::Test
+  GET_TAGS = File.join(SCRIPTS_DIR, 'get_tags.rb')
+  UPDATE_TAGS = File.join(SCRIPTS_DIR, 'update_tags.rb')
+  UPDATE_CONFIG = File.join(SCRIPTS_DIR, 'update_datadog_config.rb')
+
+  # Replays update_agent_config.sh after warmup when the agent pushes changed
+  # CAPI labels. A replaced label must disappear: get_tags.rb folds in the
+  # previous node_agent_tags.txt, so preferring its output over the startup
+  # snapshot would accumulate every label ever seen.
+  def test_changed_label_replaces_previous_one_after_warmup
+    Dir.mktmpdir do |dir|
+      Dir.mkdir(File.join(dir, 'dist'))
+      config_path = File.join(dir, 'dist', 'datadog.yaml')
+      File.write(config_path, File.read(UpdateDatadogConfigTest::TEMPLATE))
+      base_env = { 'DATADOG_DIR' => dir, 'CF_INSTANCE_GUID' => 'guid1' }
+
+      # run-datadog.sh: snapshot the startup tags.
+      startup_tags, status = run_ruby(GET_TAGS, env: base_env)
+      assert status.success?, startup_tags
+      File.write(File.join(dir, '.dd_tags.txt'), startup_tags)
+      File.write(File.join(dir, 'startup_time'), (Time.now.to_i - 1000).to_s)
+
+      %w[team:a team:b].each do |label|
+        env = base_env.merge('DD_NODE_AGENT_TAGS' => "app_instance_guid:x,#{label}")
+        dd_tags, status = run_ruby(GET_TAGS, env: env)
+        assert status.success?, dd_tags
+        env = env.merge('DD_TAGS' => dd_tags.strip)
+        [UPDATE_TAGS, UPDATE_CONFIG].each do |script|
+          out, status = run_ruby(script, env: env)
+          assert status.success?, "#{File.basename(script)} crashed:\n#{out}"
+        end
+      end
+
+      assert_equal %w[container_id:guid1 team:b], File.read(File.join(dir, 'node_agent_tags.txt')).split(',').sort
+      assert_equal %w[container_id:guid1 team:b], YAML.load_file(config_path, aliases: true)['tags'].sort
+    end
+  end
+end
