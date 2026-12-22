@@ -24,3 +24,13 @@ VERSION=<BUILDPACK_VERSION> ./scripts/build.sh
 ```
 
 This produces a `datadog-cloudfoundry-buildpack-<VERSION>.zip` file at the root of the repository that you can use directly with the CF CLI, or to build the [datadog-application-monitoring tile](https://github.com/DataDog/datadog-application-monitoring-pivotal-tile).
+
+## Testing
+
+The runtime Ruby scripts under `lib/scripts` run with the Ruby that `bin/supply` installs from `lib/ruby_<VERSION>.tgz`. CI stages the buildpack on each supported stack and runs `test/scripts_test.rb` with that Ruby. To run the same check locally after `./scripts/prepare.sh`:
+
+```bash
+docker run --rm --platform linux/amd64 -v "$PWD:/buildpack:ro" cloudfoundry/cflinuxfs4 /buildpack/test/stack_test.sh
+```
+
+Every script in `lib/scripts/*.rb` must have an end-to-end test in `test/scripts_test.rb`; the suite fails otherwise.

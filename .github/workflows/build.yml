@@ -11,22 +11,6 @@ on:
       - main
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4
-
-      - name: Set up Ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          # Keep in sync with the embedded Ruby in scripts/prepare.sh so the
-          # runtime scripts are tested on the version the buildpack ships.
-          ruby-version: '3.4.13'
-
-      - name: Run runtime script unit tests
-        run: ruby test/scripts_test.rb
-
   build:
     runs-on: ubuntu-latest
     steps:
@@ -49,3 +33,38 @@ jobs:
           fi
           echo "Build successful! Artifact: datadog-cloudfoundry-buildpack-0.0.0-ci-test.zip"
           ls -lh datadog-cloudfoundry-buildpack-*.zip
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: buildpack
+          path: datadog-cloudfoundry-buildpack-0.0.0-ci-test.zip
+          retention-days: 1
+
+  # Stages the built buildpack on each supported stack and runs the runtime
+  # Ruby script tests with the Ruby it installs, i.e. what customers run.
+  stack-test:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # `latest` on purpose: a stack update that breaks the embedded Ruby
+        # should fail CI before it reaches customers.
+        stack:
+          - cflinuxfs4
+          - cflinuxfs5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4
+
+      - name: Download build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: buildpack
+
+      - name: Unpack build artifact
+        run: unzip -o -q datadog-cloudfoundry-buildpack-0.0.0-ci-test.zip
+
+      - name: Run stack tests
+        run: docker run --rm -v "$PWD:/buildpack:ro" "cloudfoundry/${{ matrix.stack }}:latest" /buildpack/test/stack_test.sh

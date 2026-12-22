@@ -6,8 +6,9 @@
 
 require 'yaml'
 
-NODE_AGENT_TAGS_FILE = "/home/vcap/app/.datadog/node_agent_tags.txt"
-DD_TAGS_FILE = "/home/vcap/app/.datadog/.dd_tags.txt"
+DATADOG_DIR = ENV.fetch("DATADOG_DIR", "/home/vcap/app/.datadog")
+NODE_AGENT_TAGS_FILE = File.join(DATADOG_DIR, "node_agent_tags.txt")
+DD_TAGS_FILE = File.join(DATADOG_DIR, ".dd_tags.txt")
 
 def sanitize(tags_env_var, delimiter)
   tags_list = tags_env_var.gsub(",\"", ";\"").split(delimiter)
@@ -46,7 +47,7 @@ def main
   tags = get_tags()
 
   if !tags.empty?
-    file_path = '/home/vcap/app/.datadog/dist/datadog.yaml'
+    file_path = File.join(DATADOG_DIR, 'dist', 'datadog.yaml')
 
     puts "updating datadog.yaml with the tags: '#{tags}'"
 
