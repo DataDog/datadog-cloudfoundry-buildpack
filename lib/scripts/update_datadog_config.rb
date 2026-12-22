@@ -27,7 +27,9 @@ def write_yaml_file(file_path, data)
 end
 
 def get_tags()
-  dd_tags = ENV['DD_TAGS'] || (File.file?(DD_TAGS_FILE) ? File.read(DD_TAGS_FILE).strip : nil)
+  # The startup snapshot must win: DD_TAGS comes from get_tags.rb, which folds
+  # in node_agent_tags.txt, so preferring it would keep replaced tags forever.
+  dd_tags = File.file?(DD_TAGS_FILE) ? File.read(DD_TAGS_FILE).strip : ENV['DD_TAGS']
   dd_node_agent_tags = File.file?(NODE_AGENT_TAGS_FILE) ? File.read(NODE_AGENT_TAGS_FILE).strip : nil
 
   tags = []

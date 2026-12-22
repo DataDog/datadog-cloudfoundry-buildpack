@@ -18,7 +18,8 @@ def sanitize(tags_env_var, separator)
 end
 
 def get_tags()
-    dd_tags = ENV['DD_TAGS'] || (File.file?(DD_TAGS_FILE) ? File.read(DD_TAGS_FILE) : nil)
+    # Snapshot first, see update_datadog_config.rb.
+    dd_tags = File.file?(DD_TAGS_FILE) ? File.read(DD_TAGS_FILE) : ENV['DD_TAGS']
     dd_node_agent_tags = ENV['DD_NODE_AGENT_TAGS'] || (File.file?(NODE_AGENT_TAGS_FILE) ? File.read(NODE_AGENT_TAGS_FILE) : nil)
 
     tags = []
