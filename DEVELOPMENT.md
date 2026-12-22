@@ -33,4 +33,4 @@ The runtime Ruby scripts under `lib/scripts` run with the Ruby that `bin/supply`
 docker run --rm --platform linux/amd64 -v "$PWD:/buildpack:ro" cloudfoundry/cflinuxfs4 /buildpack/test/stack_test.sh
 ```
 
-Every script in `lib/scripts/*.rb` must have an end-to-end test in `test/scripts_test.rb`; the suite fails otherwise.
+Every script in `lib/scripts/*.rb` must have an end-to-end test in `test/scripts_test.rb`. The suite fails if a script is never referenced there, which is a reminder, not a coverage measurement.

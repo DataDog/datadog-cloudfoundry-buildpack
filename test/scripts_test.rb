@@ -201,17 +201,24 @@ class NcTest < Minitest::Test
   def test_forwards_lines_and_exits_when_peer_closes
     server = TCPServer.new('127.0.0.1', 0)
     Open3.popen2e(script_env({}), RbConfig.ruby, SCRIPT, server.addr[1].to_s) do |stdin, out, wait|
-      stdin.write("line1\nline2\n")
-      stdin.flush
-      Timeout.timeout(10) do
-        conn = server.accept
-        assert_equal "line1\n", conn.gets
-        assert_equal "line2\n", conn.gets
+      conn = nil
+      begin
+        stdin.write("line1\nline2\n")
+        stdin.flush
+        Timeout.timeout(10) do
+          conn = server.accept
+          assert_equal "line1\n", conn.gets
+          assert_equal "line2\n", conn.gets
+        end
         conn.close
+        status = Timeout.timeout(10) { wait.value }
+        assert_equal 1, status.exitstatus, "unexpected exit:\n#{out.read}"
+      ensure
+        # popen2e joins the child on block exit, so a regressed nc.rb that never
+        # exits would hang the suite instead of failing it.
+        conn.close if conn && !conn.closed?
+        Process.kill(:KILL, wait.pid) if wait.alive?
       end
-      status = Timeout.timeout(10) { wait.value }
-      assert_equal 1, status.exitstatus, "unexpected exit:\n#{out.read}"
-      stdin.close
     end
   ensure
     server&.close
