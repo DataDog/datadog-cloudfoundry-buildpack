@@ -13,6 +13,13 @@ DOWNLOAD_URL_TAIL="-1_amd64.deb"
 AGENT_DEFAULT_VERSION="7.80.4"
 VERSION=${VERSION:-${AGENT_DEFAULT_VERSION}}
 
+# Cloud Foundry's cflinuxfs4 build; also runs on cflinuxfs5. Only installed on
+# stacks without a system Ruby. Values from cloudfoundry/ruby-buildpack manifest.yml.
+RUBY_VERSION="3.4.13"
+RUBY_DOWNLOAD_URL="https://buildpacks.cloudfoundry.org/dependencies/ruby/ruby_${RUBY_VERSION}_linux_x64_cflinuxfs4_afbd80f4.tgz"
+RUBY_SHA256="afbd80f4bae47eb4bfc696cfd9caa4f27616d7dcaeb044e7dd32f6e8a774582d"
+RUBY_TARBALL="${SRCDIR}/lib/ruby_${RUBY_VERSION}.tgz"
+
 TMPDIR=$(mktemp -d)
 
 
@@ -51,7 +58,11 @@ function download_dogstatsd() {
 }
 
 function download_ruby() {
-  curl -LS "https://buildpacks.cloudfoundry.org/dependencies/ruby/ruby_3.4.7_linux_x64_cflinuxfs3_72757c9c.tgz" -o  ${SRCDIR}/lib/ruby_3.4.7.tgz
+  # Verify before moving into lib/, so build.sh can never zip a bad tarball.
+  local tarball="${TMPDIR}/ruby.tgz"
+  curl -fLS "${RUBY_DOWNLOAD_URL}" -o "${tarball}"
+  echo "${RUBY_SHA256}  ${tarball}" | shasum -a 256 -c -
+  mv "${tarball}" "${RUBY_TARBALL}"
 }
 
 function cleanup() {
@@ -74,7 +85,7 @@ function main() {
     rm -f ${SRCDIR}/lib/agent
     rm -f ${SRCDIR}/lib/dogstatsd
     rm -f ${SRCDIR}/lib/trace-agent
-    rm -f ${SRCDIR}/lib/ruby_3.4.7.tgz
+    rm -f ${SRCDIR}/lib/ruby_*.tgz
 
     # Download the new ones
     download_trace_agent ${VERSION}

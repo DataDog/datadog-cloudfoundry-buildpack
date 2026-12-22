@@ -7,7 +7,7 @@
 
 require 'json'
 
-node_agent_tags = "/home/vcap/app/.datadog/node_agent_tags.txt"
+node_agent_tags = File.join(ENV.fetch("DATADOG_DIR", "/home/vcap/app/.datadog"), "node_agent_tags.txt")
 
 logs_config_dir = ENV['LOGS_CONFIG_DIR']
 logs_config = ENV['LOGS_CONFIG']

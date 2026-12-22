@@ -5,7 +5,8 @@
 
 require 'json'
 
-NODE_AGENT_TAGS_FILE = "/home/vcap/app/.datadog/node_agent_tags.txt"
+DATADOG_DIR = ENV.fetch("DATADOG_DIR", "/home/vcap/app/.datadog")
+NODE_AGENT_TAGS_FILE = File.join(DATADOG_DIR, "node_agent_tags.txt")
 
 def parse_tags(tags)
   begin
@@ -91,7 +92,7 @@ if user_tags
   end
 end
 
-version_file = '/home/vcap/app/.datadog/VERSION'
+version_file = File.join(DATADOG_DIR, 'VERSION')
 if File.exist?(version_file)
   buildpack_version = File.open(version_file, 'r') { |file| file.read.strip }
   tags << "buildpack_version:#{buildpack_version.strip}"
