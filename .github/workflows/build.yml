@@ -22,7 +22,7 @@ jobs:
         with:
           # Keep in sync with the embedded Ruby in scripts/prepare.sh so the
           # runtime scripts are tested on the version the buildpack ships.
-          ruby-version: '3.4.7'
+          ruby-version: '3.4.13'
 
       - name: Run runtime script unit tests
         run: ruby test/scripts_test.rb
