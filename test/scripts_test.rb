@@ -104,6 +104,23 @@ class UpdateDatadogConfigTest < Minitest::Test
       assert_equal true, config['cloud_foundry'], 'unrelated template keys were not preserved'
     end
   end
+  # Regression: `ENV['DD_TAGS'] || File.file?(f) ? File.read(f) : nil` read the
+  # stale .dd_tags.txt even when DD_TAGS was set, and crashed when it was absent.
+  [true, false].each do |stale_file|
+    define_method("test_dd_tags_env_wins_#{stale_file ? 'over_stale_file' : 'without_file'}") do
+      Dir.mktmpdir do |dir|
+        Dir.mkdir(File.join(dir, 'dist'))
+        config_path = File.join(dir, 'dist', 'datadog.yaml')
+        File.write(config_path, File.read(TEMPLATE))
+        File.write(File.join(dir, '.dd_tags.txt'), 'env:stale') if stale_file
+
+        out, status = run_ruby(SCRIPT, env: { 'DATADOG_DIR' => dir, 'DD_TAGS' => 'env:fresh' })
+
+        assert status.success?, "update_datadog_config.rb crashed:\n#{out}"
+        assert_equal ['env:fresh'], YAML.load_file(config_path, aliases: true)['tags']
+      end
+    end
+  end
 end
 
 class UpdateTagsTest < Minitest::Test
@@ -123,6 +140,20 @@ class UpdateTagsTest < Minitest::Test
       written = File.read(File.join(dir, 'node_agent_tags.txt')).split(',')
       assert_includes written, 'incoming:tag'
       assert_includes written, 'existing:tag'
+    end
+  end
+  # Regression: same DD_TAGS precedence bug as update_datadog_config.rb. With no
+  # startup_time the warmup has passed, so the file is overwritten, not merged.
+  [true, false].each do |stale_file|
+    define_method("test_dd_tags_env_wins_#{stale_file ? 'over_stale_file' : 'without_file'}") do
+      Dir.mktmpdir do |dir|
+        File.write(File.join(dir, '.dd_tags.txt'), 'env:stale') if stale_file
+
+        out, status = run_ruby(SCRIPT, env: { 'DATADOG_DIR' => dir, 'DD_TAGS' => 'env:fresh' })
+
+        assert status.success?, "update_tags.rb crashed:\n#{out}"
+        assert_equal 'env:fresh', File.read(File.join(dir, 'node_agent_tags.txt'))
+      end
     end
   end
 end
