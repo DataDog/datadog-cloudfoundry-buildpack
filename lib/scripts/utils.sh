@@ -98,15 +98,24 @@ log_message() {
   echo "$(date +'%d-%m-%Y %H:%M:%S') - [${component}][PID:${pid}] - ${log_level} - ${message}"
 }
 
+# is_running_pid reports whether a pid is a live process. A dead agent whose
+# parent never reaps it (the app, once the CF launcher execs into it) stays a
+# zombie, which kill -0 still reports as alive.
+is_running_pid() {
+  local state
+  state="$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ')"
+  [ -n "${state}" ] && [ "${state#Z}" = "${state}" ]
+}
+
 check_if_running() {
   local pidfile="$1"
   local command="${2:-none}"
 
-  if [ -f "${pidfile}" ]; then
-    kill -0 "$(cat "${pidfile}")" > /dev/null
-  else
-    pgrep -f "${command}"
+  # A stale pidfile, such as a zombie's, falls back to pgrep, which skips zombies.
+  if [ -f "${pidfile}" ] && is_running_pid "$(cat "${pidfile}")"; then
+    return 0
   fi
+  pgrep -f "${command}"
 }
 
 wait_pid() {
