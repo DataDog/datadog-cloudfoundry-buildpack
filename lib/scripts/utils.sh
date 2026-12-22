@@ -203,13 +203,21 @@ find_pid_kill_and_wait() {
   fi
 }
 
+# drain_stdin discards stdin for the 0.5s back-off between reconnects. Sleeping
+# instead leaves the pipe unread, so it fills and the app blocks writing to
+# stdout until the agent is back. cat returns at once on EOF, so sleep then to
+# keep the back-off.
+drain_stdin() {
+  timeout 0.5 cat > /dev/null && sleep 0.5
+}
+
 # redirect forwards all standard inputs to a TCP socket listening on port STD_LOG_COLLECTION_PORT.
 redirect() {
   while kill -0 $$ 2>/dev/null; do
     if [ "${DD_SPARSE_APP_LOGS:-}" = "true" ]; then
-        ruby "${DATADOG_DIR}/scripts/nc.rb" "${STD_LOG_COLLECTION_PORT:-}" || sleep 0.5
+        ruby "${DATADOG_DIR}/scripts/nc.rb" "${STD_LOG_COLLECTION_PORT:-}" || drain_stdin
     else
-        nc localhost "${STD_LOG_COLLECTION_PORT:-}" || sleep 0.5
+        nc localhost "${STD_LOG_COLLECTION_PORT:-}" || drain_stdin
     fi
     log_info "Resetting buildpack log redirection"
     if [ "${DD_DEBUG_STD_REDIRECTION:-}" = "true" ]; then
