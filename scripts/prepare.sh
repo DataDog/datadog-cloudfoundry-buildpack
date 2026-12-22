@@ -58,8 +58,11 @@ function download_dogstatsd() {
 }
 
 function download_ruby() {
-  curl -fLS "${RUBY_DOWNLOAD_URL}" -o "${RUBY_TARBALL}"
-  echo "${RUBY_SHA256}  ${RUBY_TARBALL}" | shasum -a 256 -c -
+  # Verify before moving into lib/, so build.sh can never zip a bad tarball.
+  local tarball="${TMPDIR}/ruby.tgz"
+  curl -fLS "${RUBY_DOWNLOAD_URL}" -o "${tarball}"
+  echo "${RUBY_SHA256}  ${tarball}" | shasum -a 256 -c -
+  mv "${tarball}" "${RUBY_TARBALL}"
 }
 
 function cleanup() {
