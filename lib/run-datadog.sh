@@ -20,6 +20,32 @@ DD_RUN_AGENT="${DD_RUN_AGENT:-true}"
 export DD_TAGS=$(ruby "${DATADOG_DIR}/scripts/get_tags.rb")
 echo "${DD_TAGS}" > "${DATADOG_DIR}/.dd_tags.txt"
 
+MONIT_LOG="${DATADOG_DIR}/monit.log"
+MONIT_MAX_RESTART_DELAY=300
+MONIT_STABLE_PERIOD=600
+
+# runs_core_agent mirrors the choice between the core agent and dogstatsd.
+runs_core_agent() {
+  [ -a "${DATADOG_DIR}/agent" ] && [ "${DD_RUN_AGENT}" != "false" ]
+}
+
+datadog_is_running() {
+  if runs_core_agent; then
+    check_if_running "${AGENT_PIDFILE}" "${AGENT_CMD}" > /dev/null
+  else
+    check_if_running "${DOGSTATSD_PIDFILE}" "${DOGSTATSD_CMD}" > /dev/null
+  fi
+}
+
+# monit_log also persists monit_datadog's messages, since its stdout is the
+# app's log pipe and is lost when that pipe is stuck. Capped at about 1 MiB.
+monit_log() {
+  if [ -f "${MONIT_LOG}" ] && [ "$(wc -c < "${MONIT_LOG}")" -gt 1048576 ]; then
+    mv -f "${MONIT_LOG}" "${MONIT_LOG}.1"
+  fi
+  echo "$(date +'%d-%m-%Y %H:%M:%S') - [monit_datadog] - $*" | tee -a "${MONIT_LOG}"
+}
+
 setup_datadog() {
   pushd "${DATADOG_DIR}"
 
@@ -100,7 +126,7 @@ setup_datadog() {
     # Create folder for storing PID files
     mkdir run
 
-    if [ -a ./agent ] && [ "${DD_RUN_AGENT}" != "false" ]; then
+    if runs_core_agent; then
       export DD_LOG_FILE=${DATADOG_DIR}/agent.log
       export DD_IOT_HOST=false
       sed -i "s~log_file: AGENT_LOG_FILE~log_file: ${DD_LOG_FILE}~" dist/datadog.yaml
@@ -144,7 +170,7 @@ start_datadog() {
       fi
     fi
 
-    if [ -a ./agent ] && [ "${DD_RUN_AGENT}" != "false" ]; then
+    if runs_core_agent; then
       if [ "${DD_LOGS_ENABLED:-}" = "true" ] && [ "${DD_LOGS_VALID_ENDPOINT:-}" = "false" ]; then
         echo "Log endpoint not valid"
       fi
@@ -201,20 +227,43 @@ stop_datadog() {
 }
 
 monit_datadog() {
+  trap 'monit_log "exiting with status $?"' EXIT
+  local restart_delay=1
+  local next_restart=0
+  local last_restart=0
+  local now
+
   while true; do
+    now=$(date +%s)
     if ! kill -0 $$ 2>/dev/null; then
-      echo "main process exited, stopping agent"
+      monit_log "main process exited, stopping agent"
       for pidfile in "${DATADOG_DIR}"/run/*; do
         kill "$(cat "${pidfile}")"
       done
       exit
     elif [ -f "${DATADOG_DIR}"/tags_updated ]; then
-      echo "tags_updated found, stopping datadog agents"
+      monit_log "tags_updated found, stopping datadog agents"
       stop_datadog
-      echo "tags_updated found, starting datadog agents"
+      monit_log "tags_updated found, starting datadog agents"
       start_datadog
-      echo "deleting tags_updated"
+      monit_log "deleting tags_updated"
       rm -f "${DATADOG_DIR}"/tags_updated # TODO: check for race conditions
+    elif ! datadog_is_running; then
+      # Back off exponentially so an agent that keeps dying is not restarted
+      # every second; reset once it has stayed up for MONIT_STABLE_PERIOD.
+      if [ "${now}" -ge "${next_restart}" ]; then
+        monit_log "datadog agent is not running, restarting it"
+        stop_datadog
+        start_datadog
+        last_restart="${now}"
+        next_restart=$(( now + restart_delay ))
+        restart_delay=$(( restart_delay * 2 ))
+        if [ "${restart_delay}" -gt "${MONIT_MAX_RESTART_DELAY}" ]; then
+          restart_delay="${MONIT_MAX_RESTART_DELAY}"
+        fi
+      fi
+    elif [ "${restart_delay}" -gt 1 ] && [ $(( now - last_restart )) -ge "${MONIT_STABLE_PERIOD}" ]; then
+      restart_delay=1
     fi
     sleep 1
   done
