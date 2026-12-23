@@ -14,6 +14,8 @@ require 'tmpdir'
 require 'json'
 require 'yaml'
 require 'open3'
+require 'socket'
+require 'timeout'
 
 SCRIPTS_DIR = File.expand_path('../lib/scripts', __dir__)
 
@@ -39,14 +41,10 @@ end
 class ScriptCoverageTest < Minitest::Test
   # A customer hit a script error that CI never caught because the script was
   # never run. Fail when a runtime script has no test in this file.
-  # nc.rb (DD_SPARSE_APP_LOGS) crashes on startup and is fixed and tested
-  # separately; remove it from this list together with that fix.
-  KNOWN_UNTESTED = %w[nc.rb].freeze
-
   def test_every_runtime_script_is_exercised
     this_file = File.read(__FILE__)
     untested = Dir[File.join(SCRIPTS_DIR, '*.rb')].map { |p| File.basename(p) }.reject do |name|
-      KNOWN_UNTESTED.include?(name) || this_file.include?("File.join(SCRIPTS_DIR, '#{name}')")
+      this_file.include?("File.join(SCRIPTS_DIR, '#{name}')")
     end
     assert_empty untested, "runtime scripts without an end-to-end test: #{untested.join(', ')}"
   end
@@ -192,6 +190,38 @@ class ParseEnvVarsTest < Minitest::Test
         export DD_URL='a=b_c'
       ENV
     end
+  end
+end
+
+class NcTest < Minitest::Test
+  SCRIPT = File.join(SCRIPTS_DIR, 'nc.rb')
+
+  # nc.rb forwards stdout/stderr lines to the agent's log port and must exit
+  # once the agent closes the connection, so the caller can reconnect.
+  def test_forwards_lines_and_exits_when_peer_closes
+    server = TCPServer.new('127.0.0.1', 0)
+    Open3.popen2e(script_env({}), RbConfig.ruby, SCRIPT, server.addr[1].to_s) do |stdin, out, wait|
+      conn = nil
+      begin
+        stdin.write("line1\nline2\n")
+        stdin.flush
+        Timeout.timeout(10) do
+          conn = server.accept
+          assert_equal "line1\n", conn.gets
+          assert_equal "line2\n", conn.gets
+        end
+        conn.close
+        status = Timeout.timeout(10) { wait.value }
+        assert_equal 1, status.exitstatus, "unexpected exit:\n#{out.read}"
+      ensure
+        # popen2e joins the child on block exit, so a regressed nc.rb that never
+        # exits would hang the suite instead of failing it.
+        conn.close if conn && !conn.closed?
+        Process.kill(:KILL, wait.pid) if wait.alive?
+      end
+    end
+  ensure
+    server&.close
   end
 end
 
