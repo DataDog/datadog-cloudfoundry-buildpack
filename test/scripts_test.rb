@@ -14,6 +14,8 @@ require 'tmpdir'
 require 'json'
 require 'yaml'
 require 'open3'
+require 'socket'
+require 'timeout'
 
 SCRIPTS_DIR = File.expand_path('../lib/scripts', __dir__)
 
@@ -275,5 +277,61 @@ class TagRefreshFlowTest < Minitest::Test
       assert_equal %w[container_id:guid1 team:b], File.read(File.join(dir, 'node_agent_tags.txt')).split(',').sort
       assert_equal %w[container_id:guid1 team:b], YAML.load_file(config_path, aliases: true)['tags'].sort
     end
+  end
+end
+
+class RedirectTest < Minitest::Test
+  UTILS = File.join(SCRIPTS_DIR, 'utils.sh')
+  # Far above the 64 KiB pipe buffer.
+  PAYLOAD = (('x' * 99) + "\n") * 10_000
+
+  # Runs utils.sh's redirect() the way redirect-logs.sh does, as the only reader
+  # of the app's log pipe, and yields its stdin. Kills the whole process group
+  # afterwards, since redirect loops forever and spawns nc/cat children.
+  def with_redirect(port)
+    env = script_env('STD_LOG_COLLECTION_PORT' => port.to_s, 'DD_UPDATE_SCRIPT_LOG_LEVEL' => 'ERROR')
+    Open3.popen2e(env, 'bash', '-c', '. "$0"; redirect', UTILS, pgroup: true) do |stdin, out, wait|
+      drainer = Thread.new { out.read }
+      begin
+        yield stdin
+      ensure
+        Process.kill(:KILL, -wait.pid) rescue Errno::ESRCH
+        drainer.kill
+      end
+    end
+  end
+
+  def write_payload(stdin)
+    writer = Thread.new { stdin.write(PAYLOAD) }
+    finished = writer.join(10)
+    writer.kill unless finished
+    finished
+  end
+
+  # Regression for #292: with the agent down, the app must not block on stdout.
+  def test_app_does_not_block_when_agent_is_down
+    closed_port = TCPServer.open('127.0.0.1', 0) { |s| s.addr[1] }
+
+    with_redirect(closed_port) do |stdin|
+      assert write_payload(stdin), 'writing app logs blocked while the agent was unreachable'
+    end
+  end
+
+  # Draining must only happen while the agent is unreachable, never steal lines.
+  def test_forwards_every_line_when_agent_is_up
+    server = TCPServer.new('127.0.0.1', 0)
+
+    with_redirect(server.addr[1]) do |stdin|
+      conn = Timeout.timeout(10) { server.accept }
+      reader = Thread.new { conn.read(PAYLOAD.bytesize) }
+      assert write_payload(stdin), 'writing app logs blocked while the agent was up'
+      received = reader.join(10)&.value
+      assert_equal PAYLOAD.bytesize, received&.bytesize, 'not every forwarded byte reached the agent'
+      assert_equal PAYLOAD, received
+    ensure
+      conn&.close
+    end
+  ensure
+    server&.close
   end
 end
