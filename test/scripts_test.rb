@@ -283,9 +283,9 @@ class MonitDatadogTest < Minitest::Test
   RUN_DATADOG = File.expand_path('../lib/run-datadog.sh', __dir__)
   BUILDPACK_LIB = File.expand_path('../lib', __dir__)
 
-  # Stubs record every start with a timestamp, then idle until killed, keeping
-  # a command line that matches the AGENT_CMD/DOGSTATSD_CMD pgrep patterns.
-  # STUB_CRASH=1 makes them exit right after starting.
+  # Stubs record every successful start with a timestamp, then idle until
+  # killed, keeping a command line that matches the AGENT_CMD/DOGSTATSD_CMD
+  # pgrep patterns. STUB_CRASH=1 makes them exit right after starting.
   STUB = <<~'SH'
     #!/usr/bin/env bash
     name=$(basename "$0")
@@ -293,10 +293,14 @@ class MonitDatadogTest < Minitest::Test
       kill "$(cat "${DATADOG_DIR}/run/${name}.pid")" 2>/dev/null
       exit 0
     fi
-    date +%s >> "${DATADOG_DIR}/${name}_starts"
     if [ "$1" = "run" ]; then
-      echo $$ > "${DATADOG_DIR}/run/${name}.pid"
+      # Like the real agent's pidfile.WritePID: refuse to start while the
+      # pidfile names a pid with a /proc entry, which includes zombies.
+      pidfile="${DATADOG_DIR}/run/${name}.pid"
+      [ -f "${pidfile}" ] && [ -e "/proc/$(cat "${pidfile}")" ] && exit 1
+      echo $$ > "${pidfile}"
     fi
+    date +%s >> "${DATADOG_DIR}/${name}_starts"
     [ "${STUB_CRASH:-}" = "1" ] && [ "${name}" != "trace-agent" ] && exit 1
     while :; do sleep 1; done
   SH

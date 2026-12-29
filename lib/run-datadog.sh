@@ -37,8 +37,8 @@ datadog_is_running() {
   fi
 }
 
-# monit_log also persists monit_datadog's messages, since its stdout is the
-# app's log pipe and is lost when that pipe is stuck. Capped at about 1 MiB.
+# monit_log also writes monit_datadog's messages to a file, which outlives the
+# app's log stream (cf logs --recent keeps little). Capped at about 1 MiB.
 monit_log() {
   if [ -f "${MONIT_LOG}" ] && [ "$(wc -c < "${MONIT_LOG}")" -gt 1048576 ]; then
     mv -f "${MONIT_LOG}" "${MONIT_LOG}.1"
@@ -214,15 +214,18 @@ stop_datadog() {
       (./agent stop --cfgpath dist/) || true
       find_pid_kill_and_wait "${AGENT_CMD}" "${AGENT_PIDFILE}" 5 1 || true
       kill_and_wait "${AGENT_PIDFILE}" 5 1
-      rm -f "${AGENT_PIDFILE}"
     fi
 
     if check_if_running "${DOGSTATSD_PIDFILE}" "${DOGSTATSD_CMD}"; then
       echo "Stopping dogstatsd agent process, pid: $(cat "${DOGSTATSD_PIDFILE}")"
       kill_and_wait "${DOGSTATSD_PIDFILE}" 5 1
       find_pid_kill_and_wait "${DOGSTATSD_CMD}" "${DOGSTATSD_PIDFILE}" 5 1
-      rm -f "${DOGSTATSD_PIDFILE}"
     fi
+
+    # Remove pidfiles even when the process was already dead: a crashed agent
+    # leaves its pidfile behind, and while it is a zombie /proc/<pid> exists,
+    # so the agent's WritePID refuses to start a new one.
+    rm -f "${AGENT_PIDFILE}" "${DOGSTATSD_PIDFILE}"
   popd
 }
 
