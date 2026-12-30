@@ -234,13 +234,11 @@ monit_datadog() {
   local restart_delay=1
   local next_restart=0
   local last_restart=0
-  local now
 
   while true; do
     # Sleep first: an agent backgrounded just before monit starts may not have
     # exec'd yet, and checking it then would start a duplicate.
     sleep 1
-    now=$(date +%s)
     if ! kill -0 $$ 2>/dev/null; then
       monit_log "main process exited, stopping agent"
       for pidfile in "${DATADOG_DIR}"/run/*; do
@@ -258,18 +256,20 @@ monit_datadog() {
     elif ! datadog_is_running; then
       # Back off exponentially so an agent that keeps dying is not restarted
       # every second; reset once it has stayed up for MONIT_STABLE_PERIOD.
-      if [ "${now}" -ge "${next_restart}" ]; then
+      if [ "$(date +%s)" -ge "${next_restart}" ]; then
         monit_log "datadog agent is not running, restarting it"
         stop_datadog
         start_datadog
-        last_restart="${now}"
-        next_restart=$(( now + restart_delay ))
+        # Count the backoff from the end of the restart, so a slow
+        # start_datadog does not shorten it.
+        last_restart=$(date +%s)
+        next_restart=$(( last_restart + restart_delay ))
         restart_delay=$(( restart_delay * 2 ))
         if [ "${restart_delay}" -gt "${MONIT_MAX_RESTART_DELAY}" ]; then
           restart_delay="${MONIT_MAX_RESTART_DELAY}"
         fi
       fi
-    elif [ "${restart_delay}" -gt 1 ] && [ $(( now - last_restart )) -ge "${MONIT_STABLE_PERIOD}" ]; then
+    elif [ "${restart_delay}" -gt 1 ] && [ $(( $(date +%s) - last_restart )) -ge "${MONIT_STABLE_PERIOD}" ]; then
       restart_delay=1
     fi
   done

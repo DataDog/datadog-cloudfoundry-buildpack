@@ -324,11 +324,11 @@ class MonitDatadogTest < Minitest::Test
 
   # Sources run-datadog.sh and then execs into an "app" that never reaps its
   # children, like the CF launcher does, so a killed agent stays a zombie.
-  def with_app(env = {}, app: 'sleep 600')
-    env = script_env(env.merge(
-      'DATADOG_DIR' => @dir, 'DD_API_KEY' => 'dummy',
-      'PATH' => "#{File.dirname(RbConfig.ruby)}:#{ENV.fetch('PATH')}"
-    ))
+  # slow_tags makes get_tags.rb, which start_datadog runs, take that many seconds.
+  def with_app(env = {}, app: 'sleep 600', slow_tags: nil)
+    path = "#{File.dirname(RbConfig.ruby)}:#{ENV.fetch('PATH')}"
+    path = "#{slow_ruby(slow_tags)}:#{path}" if slow_tags
+    env = script_env(env.merge('DATADOG_DIR' => @dir, 'DD_API_KEY' => 'dummy', 'PATH' => path))
     Open3.popen2e(env, 'bash', '-c', ". \"$0\"; exec #{app}", RUN_DATADOG, pgroup: true) do |_stdin, out, wait|
       drainer = Thread.new { out.read }
       begin
@@ -338,6 +338,19 @@ class MonitDatadogTest < Minitest::Test
         drainer.kill
       end
     end
+  end
+
+  # Returns a directory holding a ruby wrapper that delays get_tags.rb.
+  def slow_ruby(seconds)
+    bin = File.join(@dir, 'slowbin')
+    FileUtils.mkdir_p(bin)
+    File.write(File.join(bin, 'ruby'), <<~SH)
+      #!/usr/bin/env bash
+      case "$1" in *get_tags.rb) sleep #{seconds} ;; esac
+      exec #{RbConfig.ruby} "$@"
+    SH
+    File.chmod(0o755, File.join(bin, 'ruby'))
+    bin
   end
 
   def monit_log
@@ -383,6 +396,16 @@ class MonitDatadogTest < Minitest::Test
       assert wait_until(30) { starts('agent').size >= 5 }, "only #{starts('agent').size} agent starts"
       gaps = starts('agent').each_cons(2).map { |a, b| b - a }
       assert_operator gaps.last, :>=, 3, "restart gaps did not grow: #{gaps}"
+    end
+  end
+
+  # The backoff must start once a restart has finished, so a slow restart does
+  # not shorten it. The 4th restart waits 4s after a restart that took 4s.
+  def test_backoff_starts_after_restart_finishes
+    with_app({ 'STUB_CRASH' => '1' }, slow_tags: 4) do
+      assert wait_until(90) { starts('agent').size >= 5 }, "only #{starts('agent').size} agent starts"
+      gaps = starts('agent').each_cons(2).map { |a, b| b - a }
+      assert_operator gaps[3], :>=, 7, "slow restarts shortened the backoff: #{gaps}"
     end
   end
 
