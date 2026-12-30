@@ -237,6 +237,9 @@ monit_datadog() {
   local now
 
   while true; do
+    # Sleep first: an agent backgrounded just before monit starts may not have
+    # exec'd yet, and checking it then would start a duplicate.
+    sleep 1
     now=$(date +%s)
     if ! kill -0 $$ 2>/dev/null; then
       monit_log "main process exited, stopping agent"
@@ -269,7 +272,6 @@ monit_datadog() {
     elif [ "${restart_delay}" -gt 1 ] && [ $(( now - last_restart )) -ge "${MONIT_STABLE_PERIOD}" ]; then
       restart_delay=1
     fi
-    sleep 1
   done
 }
 
