@@ -20,6 +20,32 @@ DD_RUN_AGENT="${DD_RUN_AGENT:-true}"
 export DD_TAGS=$(ruby "${DATADOG_DIR}/scripts/get_tags.rb")
 echo "${DD_TAGS}" > "${DATADOG_DIR}/.dd_tags.txt"
 
+MONIT_LOG="${DATADOG_DIR}/monit.log"
+MONIT_MAX_RESTART_DELAY=300
+MONIT_STABLE_PERIOD=600
+
+# runs_core_agent mirrors the choice between the core agent and dogstatsd.
+runs_core_agent() {
+  [ -a "${DATADOG_DIR}/agent" ] && [ "${DD_RUN_AGENT}" != "false" ]
+}
+
+datadog_is_running() {
+  if runs_core_agent; then
+    check_if_running "${AGENT_PIDFILE}" "${AGENT_CMD}" > /dev/null
+  else
+    check_if_running "${DOGSTATSD_PIDFILE}" "${DOGSTATSD_CMD}" > /dev/null
+  fi
+}
+
+# monit_log also writes monit_datadog's messages to a file, which outlives the
+# app's log stream (cf logs --recent keeps little). Capped at about 1 MiB.
+monit_log() {
+  if [ -f "${MONIT_LOG}" ] && [ "$(wc -c < "${MONIT_LOG}")" -gt 1048576 ]; then
+    mv -f "${MONIT_LOG}" "${MONIT_LOG}.1"
+  fi
+  echo "$(date +'%d-%m-%Y %H:%M:%S') - [monit_datadog] - $*" | tee -a "${MONIT_LOG}"
+}
+
 setup_datadog() {
   pushd "${DATADOG_DIR}"
 
@@ -100,7 +126,7 @@ setup_datadog() {
     # Create folder for storing PID files
     mkdir run
 
-    if [ -a ./agent ] && [ "${DD_RUN_AGENT}" != "false" ]; then
+    if runs_core_agent; then
       export DD_LOG_FILE=${DATADOG_DIR}/agent.log
       export DD_IOT_HOST=false
       sed -i "s~log_file: AGENT_LOG_FILE~log_file: ${DD_LOG_FILE}~" dist/datadog.yaml
@@ -144,7 +170,7 @@ start_datadog() {
       fi
     fi
 
-    if [ -a ./agent ] && [ "${DD_RUN_AGENT}" != "false" ]; then
+    if runs_core_agent; then
       if [ "${DD_LOGS_ENABLED:-}" = "true" ] && [ "${DD_LOGS_VALID_ENDPOINT:-}" = "false" ]; then
         echo "Log endpoint not valid"
       fi
@@ -188,35 +214,64 @@ stop_datadog() {
       (./agent stop --cfgpath dist/) || true
       find_pid_kill_and_wait "${AGENT_CMD}" "${AGENT_PIDFILE}" 5 1 || true
       kill_and_wait "${AGENT_PIDFILE}" 5 1
-      rm -f "${AGENT_PIDFILE}"
     fi
 
     if check_if_running "${DOGSTATSD_PIDFILE}" "${DOGSTATSD_CMD}"; then
       echo "Stopping dogstatsd agent process, pid: $(cat "${DOGSTATSD_PIDFILE}")"
       kill_and_wait "${DOGSTATSD_PIDFILE}" 5 1
       find_pid_kill_and_wait "${DOGSTATSD_CMD}" "${DOGSTATSD_PIDFILE}" 5 1
-      rm -f "${DOGSTATSD_PIDFILE}"
     fi
+
+    # Remove pidfiles even when the process was already dead: a crashed agent
+    # leaves its pidfile behind, and while it is a zombie /proc/<pid> exists,
+    # so the agent's WritePID refuses to start a new one.
+    rm -f "${AGENT_PIDFILE}" "${DOGSTATSD_PIDFILE}"
   popd
 }
 
 monit_datadog() {
+  trap 'monit_log "exiting with status $?"' EXIT
+  local restart_delay=1
+  local next_restart=0
+  local last_restart=0
+
   while true; do
+    # Sleep first: an agent backgrounded just before monit starts may not have
+    # exec'd yet, and checking it then would start a duplicate.
+    sleep 1
     if ! kill -0 $$ 2>/dev/null; then
-      echo "main process exited, stopping agent"
+      monit_log "main process exited, stopping agent"
       for pidfile in "${DATADOG_DIR}"/run/*; do
         kill "$(cat "${pidfile}")"
       done
-      exit
+      # A stale pidfile makes the last kill fail; that is not a monit failure.
+      exit 0
     elif [ -f "${DATADOG_DIR}"/tags_updated ]; then
-      echo "tags_updated found, stopping datadog agents"
+      monit_log "tags_updated found, stopping datadog agents"
       stop_datadog
-      echo "tags_updated found, starting datadog agents"
+      monit_log "tags_updated found, starting datadog agents"
       start_datadog
-      echo "deleting tags_updated"
+      monit_log "deleting tags_updated"
       rm -f "${DATADOG_DIR}"/tags_updated # TODO: check for race conditions
+    elif ! datadog_is_running; then
+      # Back off exponentially so an agent that keeps dying is not restarted
+      # every second; reset once it has stayed up for MONIT_STABLE_PERIOD.
+      if [ "$(date +%s)" -ge "${next_restart}" ]; then
+        monit_log "datadog agent is not running, restarting it"
+        stop_datadog
+        start_datadog
+        # Count the backoff from the end of the restart, so a slow
+        # start_datadog does not shorten it.
+        last_restart=$(date +%s)
+        next_restart=$(( last_restart + restart_delay ))
+        restart_delay=$(( restart_delay * 2 ))
+        if [ "${restart_delay}" -gt "${MONIT_MAX_RESTART_DELAY}" ]; then
+          restart_delay="${MONIT_MAX_RESTART_DELAY}"
+        fi
+      fi
+    elif [ "${restart_delay}" -gt 1 ] && [ $(( $(date +%s) - last_restart )) -ge "${MONIT_STABLE_PERIOD}" ]; then
+      restart_delay=1
     fi
-    sleep 1
   done
 }
 

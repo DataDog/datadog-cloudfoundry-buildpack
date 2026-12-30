@@ -11,6 +11,7 @@
 
 require 'minitest/autorun'
 require 'tmpdir'
+require 'fileutils'
 require 'json'
 require 'yaml'
 require 'open3'
@@ -276,6 +277,148 @@ class TagRefreshFlowTest < Minitest::Test
 
       assert_equal %w[container_id:guid1 team:b], File.read(File.join(dir, 'node_agent_tags.txt')).split(',').sort
       assert_equal %w[container_id:guid1 team:b], YAML.load_file(config_path, aliases: true)['tags'].sort
+    end
+  end
+end
+
+class MonitDatadogTest < Minitest::Test
+  RUN_DATADOG = File.expand_path('../lib/run-datadog.sh', __dir__)
+  BUILDPACK_LIB = File.expand_path('../lib', __dir__)
+
+  # Stubs record every successful start with a timestamp, then idle until
+  # killed, keeping a command line that matches the AGENT_CMD/DOGSTATSD_CMD
+  # pgrep patterns. STUB_CRASH=1 makes them exit right after starting.
+  STUB = <<~'SH'
+    #!/usr/bin/env bash
+    name=$(basename "$0")
+    if [ "$1" = "stop" ]; then
+      kill "$(cat "${DATADOG_DIR}/run/${name}.pid")" 2>/dev/null
+      exit 0
+    fi
+    if [ "$1" = "run" ]; then
+      # Like the real agent's pidfile.WritePID: refuse to start while the
+      # pidfile names a pid with a /proc entry, which includes zombies.
+      pidfile="${DATADOG_DIR}/run/${name}.pid"
+      [ -f "${pidfile}" ] && [ -e "/proc/$(cat "${pidfile}")" ] && exit 1
+      echo $$ > "${pidfile}"
+    fi
+    date +%s >> "${DATADOG_DIR}/${name}_starts"
+    [ "${STUB_CRASH:-}" = "1" ] && [ "${name}" != "trace-agent" ] && exit 1
+    while :; do sleep 1; done
+  SH
+
+  def setup
+    @dir = Dir.mktmpdir
+    FileUtils.cp_r(File.join(BUILDPACK_LIB, 'scripts'), @dir)
+    FileUtils.cp_r(File.join(BUILDPACK_LIB, 'dist'), @dir)
+    File.write(File.join(@dir, '.global_env'), '')
+    %w[agent dogstatsd trace-agent].each do |name|
+      File.write(File.join(@dir, name), STUB)
+      File.chmod(0o755, File.join(@dir, name))
+    end
+  end
+
+  def teardown
+    FileUtils.rm_rf(@dir)
+  end
+
+  # Sources run-datadog.sh and then execs into an "app" that never reaps its
+  # children, like the CF launcher does, so a killed agent stays a zombie.
+  # slow_tags makes get_tags.rb, which start_datadog runs, take that many seconds.
+  def with_app(env = {}, app: 'sleep 600', slow_tags: nil)
+    path = "#{File.dirname(RbConfig.ruby)}:#{ENV.fetch('PATH')}"
+    path = "#{slow_ruby(slow_tags)}:#{path}" if slow_tags
+    env = script_env(env.merge('DATADOG_DIR' => @dir, 'DD_API_KEY' => 'dummy', 'PATH' => path))
+    Open3.popen2e(env, 'bash', '-c', ". \"$0\"; exec #{app}", RUN_DATADOG, pgroup: true) do |_stdin, out, wait|
+      drainer = Thread.new { out.read }
+      begin
+        yield
+      ensure
+        Process.kill(:KILL, -wait.pid) rescue Errno::ESRCH
+        drainer.kill
+      end
+    end
+  end
+
+  # Returns a directory holding a ruby wrapper that delays get_tags.rb.
+  def slow_ruby(seconds)
+    bin = File.join(@dir, 'slowbin')
+    FileUtils.mkdir_p(bin)
+    File.write(File.join(bin, 'ruby'), <<~SH)
+      #!/usr/bin/env bash
+      case "$1" in *get_tags.rb) sleep #{seconds} ;; esac
+      exec #{RbConfig.ruby} "$@"
+    SH
+    File.chmod(0o755, File.join(bin, 'ruby'))
+    bin
+  end
+
+  def monit_log
+    path = File.join(@dir, 'monit.log')
+    File.exist?(path) ? File.read(path) : ''
+  end
+
+  def starts(name)
+    path = File.join(@dir, "#{name}_starts")
+    File.exist?(path) ? File.read(path).split.map(&:to_i) : []
+  end
+
+  def wait_until(seconds)
+    deadline = Time.now + seconds
+    until yield
+      return false if Time.now > deadline
+      sleep 0.2
+    end
+    true
+  end
+
+  # Regression for #292: an agent that dies outside a tags_updated cycle must be
+  # restarted, in whichever mode is configured, without restarting a live one.
+  { 'agent' => {}, 'dogstatsd' => { 'DD_RUN_AGENT' => 'false' } }.each do |name, env|
+    define_method("test_restarts_dead_#{name}") do
+      with_app(env) do
+        pidfile = File.join(@dir, 'run', "#{name}.pid")
+        assert wait_until(20) { starts(name).size == 1 && File.file?(pidfile) }, "#{name} never started"
+        sleep 3
+        assert_equal 1, starts(name).size, "a running #{name} was restarted"
+
+        Process.kill(:KILL, File.read(pidfile).to_i)
+
+        assert wait_until(15) { starts(name).size == 2 }, "dead #{name} was not restarted"
+        assert_includes File.read(File.join(@dir, 'monit.log')), 'datadog agent is not running, restarting it'
+      end
+    end
+  end
+
+  # An agent that keeps dying must not be restarted every second.
+  def test_backs_off_when_agent_keeps_dying
+    with_app({ 'STUB_CRASH' => '1' }) do
+      assert wait_until(30) { starts('agent').size >= 5 }, "only #{starts('agent').size} agent starts"
+      gaps = starts('agent').each_cons(2).map { |a, b| b - a }
+      assert_operator gaps.last, :>=, 3, "restart gaps did not grow: #{gaps}"
+    end
+  end
+
+  # The backoff must start once a restart has finished, so a slow restart does
+  # not shorten it. The 4th restart waits 4s after a restart that took 4s.
+  def test_backoff_starts_after_restart_finishes
+    with_app({ 'STUB_CRASH' => '1' }, slow_tags: 4) do
+      assert wait_until(90) { starts('agent').size >= 5 }, "only #{starts('agent').size} agent starts"
+      gaps = starts('agent').each_cons(2).map { |a, b| b - a }
+      assert_operator gaps[3], :>=, 7, "slow restarts shortened the backoff: #{gaps}"
+    end
+  end
+
+  # monit.log is where an unexpected monit exit gets diagnosed, so a clean
+  # shutdown with the app must not be logged as a failure.
+  def test_logs_clean_exit_when_app_stops
+    with_app(app: 'sleep 8') do
+      assert wait_until(20) { File.file?(File.join(@dir, 'run', 'agent.pid')) }, 'agent never started'
+      # A trace-agent that died and was reaped leaves a stale pidfile, so the
+      # last kill on shutdown fails.
+      File.write(File.join(@dir, 'run', 'trace-agent.pid'), '999999')
+      assert wait_until(20) { monit_log.include?('exiting with status') }, 'monit did not exit with the app'
+      assert_includes monit_log, 'exiting with status 0'
     end
   end
 end
