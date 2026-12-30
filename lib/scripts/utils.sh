@@ -100,11 +100,18 @@ log_message() {
 
 # is_running_pid reports whether a pid is a live process. A dead agent whose
 # parent never reaps it (the app, once the CF launcher execs into it) stays a
-# zombie, which kill -0 still reports as alive.
+# zombie, which kill -0 still reports as alive. Reads /proc directly so it
+# needs no procps and forks nothing.
 is_running_pid() {
-  local state
-  state="$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ')"
-  [ -n "${state}" ] && [ "${state#Z}" = "${state}" ]
+  local stat
+  [ -n "$1" ] || return 1
+  { read -r stat < "/proc/$1/stat"; } 2>/dev/null || return 1
+  # The state follows the command name, which is in parentheses and may
+  # contain spaces.
+  stat="${stat##*) }"
+  case "${stat%% *}" in
+    Z|X) return 1 ;;
+  esac
 }
 
 check_if_running() {
