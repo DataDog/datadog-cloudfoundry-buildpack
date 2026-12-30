@@ -324,12 +324,12 @@ class MonitDatadogTest < Minitest::Test
 
   # Sources run-datadog.sh and then execs into an "app" that never reaps its
   # children, like the CF launcher does, so a killed agent stays a zombie.
-  def with_app(env = {})
+  def with_app(env = {}, app: 'sleep 600')
     env = script_env(env.merge(
       'DATADOG_DIR' => @dir, 'DD_API_KEY' => 'dummy',
       'PATH' => "#{File.dirname(RbConfig.ruby)}:#{ENV.fetch('PATH')}"
     ))
-    Open3.popen2e(env, 'bash', '-c', '. "$0"; exec sleep 600', RUN_DATADOG, pgroup: true) do |_stdin, out, wait|
+    Open3.popen2e(env, 'bash', '-c', ". \"$0\"; exec #{app}", RUN_DATADOG, pgroup: true) do |_stdin, out, wait|
       drainer = Thread.new { out.read }
       begin
         yield
@@ -338,6 +338,11 @@ class MonitDatadogTest < Minitest::Test
         drainer.kill
       end
     end
+  end
+
+  def monit_log
+    path = File.join(@dir, 'monit.log')
+    File.exist?(path) ? File.read(path) : ''
   end
 
   def starts(name)
@@ -374,10 +379,23 @@ class MonitDatadogTest < Minitest::Test
 
   # An agent that keeps dying must not be restarted every second.
   def test_backs_off_when_agent_keeps_dying
-    with_app('STUB_CRASH' => '1') do
+    with_app({ 'STUB_CRASH' => '1' }) do
       assert wait_until(30) { starts('agent').size >= 5 }, "only #{starts('agent').size} agent starts"
       gaps = starts('agent').each_cons(2).map { |a, b| b - a }
       assert_operator gaps.last, :>=, 3, "restart gaps did not grow: #{gaps}"
+    end
+  end
+
+  # monit.log is where an unexpected monit exit gets diagnosed, so a clean
+  # shutdown with the app must not be logged as a failure.
+  def test_logs_clean_exit_when_app_stops
+    with_app(app: 'sleep 8') do
+      assert wait_until(20) { File.file?(File.join(@dir, 'run', 'agent.pid')) }, 'agent never started'
+      # A trace-agent that died and was reaped leaves a stale pidfile, so the
+      # last kill on shutdown fails.
+      File.write(File.join(@dir, 'run', 'trace-agent.pid'), '999999')
+      assert wait_until(20) { monit_log.include?('exiting with status') }, 'monit did not exit with the app'
+      assert_includes monit_log, 'exiting with status 0'
     end
   end
 end

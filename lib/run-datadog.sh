@@ -243,7 +243,8 @@ monit_datadog() {
       for pidfile in "${DATADOG_DIR}"/run/*; do
         kill "$(cat "${pidfile}")"
       done
-      exit
+      # A stale pidfile makes the last kill fail; that is not a monit failure.
+      exit 0
     elif [ -f "${DATADOG_DIR}"/tags_updated ]; then
       monit_log "tags_updated found, stopping datadog agents"
       stop_datadog
