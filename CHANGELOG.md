@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.49.0 / 2026-12-31
+
+* [Added] Bump embedded Datadog Agent version to 7.86.2. Read more about it [here](https://github.com/DataDog/datadog-agent/blob/main/CHANGELOG.rst#7862).
+* [Fixed] Restart the Datadog agent when it dies. See [#306](https://github.com/DataDog/datadog-cloudfoundry-buildpack/pull/306).
+* [Fixed] Keep draining app stdout when the Datadog agent is down. See [#304](https://github.com/DataDog/datadog-cloudfoundry-buildpack/pull/304).
+* [Added] Bump embedded Ruby to 3.4.13 and test every Ruby script on each CF stack. See [#301](https://github.com/DataDog/datadog-cloudfoundry-buildpack/pull/301).
+
 ## 4.48.1 / 2026-09-24
 
 * [Fixed] Fix Ruby 3.4 compatibility in agent config scripts. See [#289](https://github.com/DataDog/datadog-cloudfoundry-buildpack/pull/289).
