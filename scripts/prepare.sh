@@ -10,7 +10,7 @@ IOT_AGENT_DOWNLOAD_URL=${DOWNLOAD_BASE_URL}"iot-agent_"
 DOGSTATSD_DOWNLOAD_URL=${DOWNLOAD_BASE_URL}"dogstatsd_"
 DOWNLOAD_URL_TAIL="-1_amd64.deb"
 
-AGENT_DEFAULT_VERSION="7.80.4"
+AGENT_DEFAULT_VERSION="7.86.2"
 VERSION=${VERSION:-${AGENT_DEFAULT_VERSION}}
 
 # Cloud Foundry's cflinuxfs4 build; also runs on cflinuxfs5. Only installed on
